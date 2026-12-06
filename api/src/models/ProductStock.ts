@@ -6,9 +6,12 @@ import { Schema, model, Document, Types } from 'mongoose';
  * ledger every time someone asks "how much stock is there right now".
  *
  * It is only ever written to inside stockService.recordMovement(), in the
- * same transaction as the StockMovement insert. If this collection is ever
+ * same transaction as the StockMovement insert (the one other writer is
+ * reconciliationService, which only ever repairs it to match the ledger). If this collection is ever
  * wrong, it can be rebuilt by replaying StockMovement from scratch
- * (see scripts/rebuildStockCache.ts).
+ * (see src/scripts/rebuildStockCache.ts: `npm run reconcile` reports drift,
+ * `npm run rebuild-stock-cache` repairs it; the logic lives in
+ * services/reconciliationService.ts).
  */
 export interface IProductStock extends Document {
   _id: Types.ObjectId;
