@@ -652,6 +652,8 @@ Being upfront about these is part of the design review.
 - Scarce-stock concurrency had no test. It does now.
 - The forecast divided by 30 even for newly stocked products. It now divides by the product's actual age, capped at 30.
 - Zod validation failures returned 500. They now return 400.
+- The low-stock alert job raised an alert for **every** product with a reorder point, however well stocked, because the query never compared quantity to the reorder point. Found by the first CI run; fixed, and the existing alert tests now pass.
+- A forecast test helper tried to backdate movements by assigning `createdAt`, which Mongoose silently ignores (it is immutable under `timestamps`). It now writes through the raw collection.
 - No CI, no security headers and no login throttling. All added.
 
 **Still open:**
