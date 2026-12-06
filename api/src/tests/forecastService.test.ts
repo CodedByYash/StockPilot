@@ -44,16 +44,22 @@ async function makeProduct(leadTimeDays: number) {
 }
 
 /**
- * Backdates a StockMovement's createdAt so we can simulate sales history
- * spread across the 30-day velocity window without waiting real time.
- * recordMovement always stamps "now", so this directly patches the
- * document afterward — test-only, never done in application code.
+ * Backdates the most recent StockMovement's createdAt so we can simulate sales
+ * history spread across the 30-day velocity window without waiting real time.
+ *
+ * This goes through the raw collection on purpose: `createdAt` is `immutable`
+ * under Mongoose `timestamps`, so `doc.createdAt = x; doc.save()` is silently
+ * ignored and the movement would stay at "now". (Test-only, never done in
+ * application code. For stocking a product in the past, prefer passing
+ * `occurredAt` to recordMovement instead.)
  */
 async function backdateLastMovement(productId: Types.ObjectId, daysAgo: number) {
-  const movement = await StockMovement.findOne({ productId }).sort({ createdAt: -1 });
+  const movement = await StockMovement.findOne({ productId }).sort({ createdAt: -1, _id: -1 });
   if (!movement) throw new Error('no movement to backdate');
-  movement.createdAt = new Date(Date.now() - daysAgo * 24 * 60 * 60 * 1000);
-  await movement.save();
+  await StockMovement.collection.updateOne(
+    { _id: movement._id },
+    { $set: { createdAt: new Date(Date.now() - daysAgo * 24 * 60 * 60 * 1000) } }
+  );
 }
 
 describe('forecastService.getForecastForProduct', () => {
