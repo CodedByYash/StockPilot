@@ -1,10 +1,17 @@
 import { Request, Response, NextFunction } from 'express';
+import { ZodError } from 'zod';
 import { InsufficientStockError } from '../services/stockService';
 import { PurchaseOrderError } from '../services/purchaseOrderService';
 import { SalesOrderError } from '../services/salesOrderService';
 import { BarcodeNotFoundError } from '../services/barcodeService';
 
 export function errorHandler(err: unknown, _req: Request, res: Response, _next: NextFunction) {
+  if (err instanceof ZodError) {
+    // Bad client input is a 400, not a server fault, and not worth an error log.
+    const message = err.issues.map((i) => `${i.path.join('.') || 'body'}: ${i.message}`).join('; ');
+    return res.status(400).json({ error: `Validation failed: ${message}`, issues: err.issues });
+  }
+
   console.error(err);
 
   if (err instanceof InsufficientStockError) {
