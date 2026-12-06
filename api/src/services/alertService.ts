@@ -11,7 +11,8 @@ interface LowStockRow {
 }
 
 /**
- * Joins current stock against each product's reorderPoint. Only considers
+ * Joins current stock against each product's reorderPoint and returns the rows
+ * whose quantity is at or below it. Only considers
  * products with reorderPoint > 0 — a product with reorderPoint left at the
  * default of 0 is treated as "not being tracked for alerts yet" rather than
  * "alert only when it hits exactly zero", which would be a confusing default.
@@ -27,7 +28,15 @@ async function findLowStockRows(): Promise<LowStockRow[]> {
       },
     },
     { $unwind: '$product' },
-    { $match: { 'product.isActive': true, 'product.reorderPoint': { $gt: 0 } } },
+    {
+      $match: {
+        'product.isActive': true,
+        'product.reorderPoint': { $gt: 0 },
+        // The "low" test itself: only rows at or below the product's reorder point.
+        // (Without this, every tracked product raised an alert however well stocked.)
+        $expr: { $lte: ['$quantity', '$product.reorderPoint'] },
+      },
+    },
     {
       $project: {
         productId: 1,
