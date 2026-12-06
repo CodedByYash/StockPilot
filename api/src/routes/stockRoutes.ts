@@ -7,7 +7,10 @@ const router = Router();
 router.use(requireAuth);
 
 router.post('/movements', requireRole('admin', 'manager', 'staff'), createMovement);
-router.get('/:productId/:warehouseId', getCurrentStock);
+// Order matters: '/:productId/history' must be declared BEFORE
+// '/:productId/:warehouseId', otherwise Express matches "history" as a
+// warehouseId and the history endpoint is unreachable.
 router.get('/:productId/history', getHistory);
+router.get('/:productId/:warehouseId', getCurrentStock);
 
 export default router;
