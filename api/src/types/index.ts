@@ -1,5 +1,5 @@
 import { Request } from 'express';
-import { Types } from 'mongoose';
+import { ClientSession, Types } from 'mongoose';
 
 // ---- Roles ----
 export const ROLES = ['admin', 'manager', 'staff'] as const;
@@ -77,4 +77,10 @@ export interface RecordMovementInput {
    * the actual current time when omitted, which is every normal code path.
    */
   occurredAt?: Date;
+  /**
+   * Join an existing transaction instead of opening a new one. Pass the
+   * session from the caller's `session.withTransaction(...)` when the movement
+   * must commit atomically together with other writes (order documents).
+   */
+  session?: ClientSession;
 }
