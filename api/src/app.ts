@@ -1,6 +1,7 @@
 import express, { Application } from 'express';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
+import helmet from 'helmet';
 
 import authRoutes from './routes/authRoutes';
 import productRoutes from './routes/productRoutes';
@@ -14,9 +15,19 @@ import barcodeRoutes from './routes/barcodeRoutes';
 import forecastRoutes from './routes/forecastRoutes';
 import cronRoutes from './routes/cronRoutes';
 import { errorHandler } from './middleware/errorHandler';
+import { createAuthLimiters } from './middleware/security';
 
 export function createApp(): Application {
   const app = express();
+
+  // The API sits behind Vercel's proxy (and, from the web app, behind the
+  // Next.js rewrite), so req.ip must come from X-Forwarded-For. The number is
+  // how many proxy hops to trust; override with TRUST_PROXY if your platform
+  // adds more or fewer. Wrong value => rate limits key on the wrong address.
+  app.set('trust proxy', Number(process.env.TRUST_PROXY ?? 1));
+
+  // Standard security headers (nosniff, HSTS, frameguard, no X-Powered-By, ...).
+  app.use(helmet());
 
   app.use(
     cors({
@@ -28,6 +39,11 @@ export function createApp(): Application {
   app.use(cookieParser());
 
   app.get('/health', (_req, res) => res.json({ status: 'ok' }));
+
+  // Throttle failed credential attempts (registered before the auth router).
+  const authLimiters = createAuthLimiters();
+  app.post('/auth/login', ...authLimiters);
+  app.post('/auth/register', ...authLimiters);
 
   app.use('/auth', authRoutes);
   app.use('/products', productRoutes);

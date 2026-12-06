@@ -28,6 +28,11 @@ afterEach(async () => {
   }
 });
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** A date N days in the past, for stocking a product "a while ago". */
+const daysAgo = (n: number) => new Date(Date.now() - n * DAY_MS);
+
 async function makeProduct(leadTimeDays: number) {
   return Product.create({
     sku: `SKU-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -39,16 +44,22 @@ async function makeProduct(leadTimeDays: number) {
 }
 
 /**
- * Backdates a StockMovement's createdAt so we can simulate sales history
- * spread across the 30-day velocity window without waiting real time.
- * recordMovement always stamps "now", so this directly patches the
- * document afterward — test-only, never done in application code.
+ * Backdates the most recent StockMovement's createdAt so we can simulate sales
+ * history spread across the 30-day velocity window without waiting real time.
+ *
+ * This goes through the raw collection on purpose: `createdAt` is `immutable`
+ * under Mongoose `timestamps`, so `doc.createdAt = x; doc.save()` is silently
+ * ignored and the movement would stay at "now". (Test-only, never done in
+ * application code. For stocking a product in the past, prefer passing
+ * `occurredAt` to recordMovement instead.)
  */
 async function backdateLastMovement(productId: Types.ObjectId, daysAgo: number) {
-  const movement = await StockMovement.findOne({ productId }).sort({ createdAt: -1 });
+  const movement = await StockMovement.findOne({ productId }).sort({ createdAt: -1, _id: -1 });
   if (!movement) throw new Error('no movement to backdate');
-  movement.createdAt = new Date(Date.now() - daysAgo * 24 * 60 * 60 * 1000);
-  await movement.save();
+  await StockMovement.collection.updateOne(
+    { _id: movement._id },
+    { $set: { createdAt: new Date(Date.now() - daysAgo * 24 * 60 * 60 * 1000) } }
+  );
 }
 
 describe('forecastService.getForecastForProduct', () => {
@@ -79,6 +90,7 @@ describe('forecastService.getForecastForProduct', () => {
       quantity: 100,
       referenceType: 'manual',
       createdBy: userId,
+      occurredAt: daysAgo(60), // stocked long ago, so the full 30-day window applies
     });
 
     // simulate selling 60 units total within the last 30 days -> velocity = 2/day
@@ -110,6 +122,7 @@ describe('forecastService.getForecastForProduct', () => {
       quantity: 40,
       referenceType: 'manual',
       createdBy: userId,
+      occurredAt: daysAgo(60), // stocked long ago, so the full 30-day window applies
     });
 
     // sell 30 of the 40 units -> 10 remain
@@ -130,6 +143,88 @@ describe('forecastService.getForecastForProduct', () => {
     expect(forecast.reorderSuggested).toBe(true);
     expect(forecast.suggestedReorderQty).toBeGreaterThan(0);
     expect(forecast.reason).toContain('Forecast Widget');
+  });
+
+  it('divides by the days the product has existed, not a fixed 30, for a newly stocked product', async () => {
+    const product = await makeProduct(7);
+
+    // First stocked 5 days ago...
+    await recordMovement({
+      productId: product._id,
+      warehouseId,
+      type: 'inbound',
+      quantity: 100,
+      referenceType: 'manual',
+      createdBy: userId,
+      occurredAt: daysAgo(5),
+    });
+    // ...and sold 10 units since.
+    await recordMovement({
+      productId: product._id,
+      warehouseId,
+      type: 'outbound',
+      quantity: 10,
+      referenceType: 'manual',
+      createdBy: userId,
+    });
+
+    const forecast = await getForecastForProduct(product._id.toString(), warehouseId);
+
+    // Real demand is 10 units / 5 days = 2/day. The old "always /30" maths gave 0.33/day.
+    expect(forecast.velocityWindowDays).toBeCloseTo(5, 1);
+    expect(forecast.dailyVelocity).toBeCloseTo(2, 1);
+    expect(forecast.dailyVelocity).toBeGreaterThan(10 / 30);
+    expect(forecast.reason).toContain('since it was first stocked');
+  });
+
+  it('never divides by less than one day, so a first-day sale is not read as a huge rate', async () => {
+    const product = await makeProduct(7);
+    await recordMovement({
+      productId: product._id,
+      warehouseId,
+      type: 'inbound',
+      quantity: 100,
+      referenceType: 'manual',
+      createdBy: userId,
+    });
+    await recordMovement({
+      productId: product._id,
+      warehouseId,
+      type: 'outbound',
+      quantity: 3,
+      referenceType: 'manual',
+      createdBy: userId,
+    });
+
+    const forecast = await getForecastForProduct(product._id.toString(), warehouseId);
+    expect(forecast.velocityWindowDays).toBe(1);
+    expect(forecast.dailyVelocity).toBeCloseTo(3, 5); // 3 units / 1 day, not 3 / (a few minutes)
+  });
+
+  it('caps the window at 30 days for an established product', async () => {
+    const product = await makeProduct(7);
+    await recordMovement({
+      productId: product._id,
+      warehouseId,
+      type: 'inbound',
+      quantity: 500,
+      referenceType: 'manual',
+      createdBy: userId,
+      occurredAt: daysAgo(200),
+    });
+    await recordMovement({
+      productId: product._id,
+      warehouseId,
+      type: 'outbound',
+      quantity: 60,
+      referenceType: 'manual',
+      createdBy: userId,
+      occurredAt: daysAgo(10),
+    });
+
+    const forecast = await getForecastForProduct(product._id.toString(), warehouseId);
+    expect(forecast.velocityWindowDays).toBe(30);
+    expect(forecast.dailyVelocity).toBeCloseTo(2, 5); // 60 / 30
   });
 
   it('ignores outbound movements outside the 30-day velocity window', async () => {
@@ -168,6 +263,7 @@ describe('forecastService.runReorderCheck', () => {
       quantity: 40,
       referenceType: 'manual',
       createdBy: userId,
+      occurredAt: daysAgo(60), // stocked long ago, so the full 30-day window applies
     });
     await recordMovement({
       productId: product._id,
@@ -198,6 +294,7 @@ describe('forecastService.runReorderCheck', () => {
       quantity: 40,
       referenceType: 'manual',
       createdBy: userId,
+      occurredAt: daysAgo(60), // stocked long ago, so the full 30-day window applies
     });
     await recordMovement({
       productId: product._id,
